@@ -1,0 +1,109 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Definition
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null && request.auth.uid != null; }
+    
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'replypalak525@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    
+    // --- Admin validation ---
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['email', 'createdAt']) &&
+        data.keys().size() == 2 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && request.auth.uid == adminId;
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(adminId) && isValidAdmin(incoming());
+    }
+
+    // --- User validation ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['email', 'createdAt']) &&
+        data.keys().size() == 2 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+    
+    match /users/{userId} {
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && 
+        isValidId(userId) && 
+        request.auth.uid == userId && 
+        isValidUser(incoming()) && 
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() && 
+        isValidId(userId) && 
+        request.auth.uid == userId && 
+        isValidUser(incoming()) && 
+        incoming().createdAt == existing().createdAt &&
+        incoming().email == existing().email;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // --- Issue validation ---
+    function isValidIssue(data) {
+       return data.keys().hasAll(['userId', 'title', 'type', 'severity', 'location', 'description', 'status', 'progress', 'createdAt', 'updatedAt']) &&
+              data.userId is string && data.userId.size() <= 128 &&
+              data.title is string && data.title.size() <= 200 &&
+              data.type is string && data.type.size() <= 100 &&
+              data.severity is string && data.severity.size() <= 50 &&
+              data.location is string && data.location.size() <= 300 &&
+              data.description is string && data.description.size() <= 2000 &&
+              data.status is string && data.status.size() <= 50 &&
+              data.progress is number && data.progress >= 0 && data.progress <= 100 &&
+              (!('lat' in data) || data.lat is number) &&
+              (!('lng' in data) || data.lng is number) &&
+              (!('feedbackRating' in data) || (data.feedbackRating is number && data.feedbackRating >= 1 && data.feedbackRating <= 5)) &&
+              (!('feedbackText' in data) || (data.feedbackText is string && data.feedbackText.size() <= 1000)) &&
+              data.createdAt is timestamp &&
+              data.updatedAt is timestamp;
+    }
+
+    function isValidIssueCreate(data) {
+       return isValidIssue(data) &&
+              data.userId == request.auth.uid &&
+              data.createdAt == request.time &&
+              data.updatedAt == request.time &&
+              data.status == 'Reported' &&
+              data.progress == 0;
+    }
+
+    match /issues/{issueId} {
+      allow get, list: if true; // Publicly viewable live feed
+      
+      allow create: if isSignedIn() && 
+        isValidId(issueId) && 
+        isValidIssueCreate(incoming()) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+        
+      allow update: if isSignedIn() && isValidId(issueId) && (isAdmin() || (incoming().userId == request.auth.uid && incoming().status == existing().status && incoming().progress == existing().progress)) &&
+        isValidIssue(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().userId == existing().userId;
+        
+      allow delete: if isAdmin() && isValidId(issueId);
+    }
+  }
+}
